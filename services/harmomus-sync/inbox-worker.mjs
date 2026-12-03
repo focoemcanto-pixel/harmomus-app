@@ -31,6 +31,7 @@ if(p[1]==="inventory"&&p.length===2&&req.method==="POST"){
  await bucket.put("device/inventory.json",JSON.stringify(inventory),{httpMetadata:{contentType:"application/json"}});
  return json({ok:true,count:folders.length});
 }
+if(p[1]==="approvals"&&p.length===2&&req.method==="GET"){const list=await bucket.list({prefix:"approvals/",limit:300});const jobs=[];for(const o of list.objects){const a=await readJSON(bucket,o.key);if(a&&slugOK(a.slug)&&Date.parse(a.expires_at)>Date.now()&&!(await bucket.head("incoming/"+a.slug+"/manifest.json")))jobs.push(a);}return json({jobs});}
 const slug=p[2];if(!slugOK(slug))return json({error:"invalid-slug"},400);
 const prefix="incoming/"+slug+"/",manifest=prefix+"manifest.json";
 const approval=await readJSON(bucket,"approvals/"+slug+".json");
