@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
@@ -19,6 +20,20 @@ const candidates = (title:string,kits:Catalog[]) => kits.filter(k=>titleKey(k.na
 const panel = "rounded-3xl border border-white/10 bg-surface p-4 shadow-premium sm:p-6";
 const button = "inline-flex min-h-11 items-center justify-center rounded-xl border border-gold-500/40 bg-gold-500/10 px-4 py-2 text-sm font-semibold text-gold-200 hover:bg-gold-500/20";
 const input = "min-h-11 w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground";
+
+
+type ExternalSignal={title:string;artist:string;category:"external"|"harpa"|"classic";aliases?:string[];source:string;url:string;observed_at:string;evidence:string};
+async function externalRadar():Promise<{checked_at:string;entries:ExternalSignal[]}|null>{
+ try{
+  const {env}=getCloudflareContext();
+  const b=(env as unknown as {HARMOMUS_SYNC_INBOX?:{get(key:string):Promise<{json():Promise<unknown>}|null>}}).HARMOMUS_SYNC_INBOX;
+  const o=await b?.get("radar/external.json");
+  if(!o)return null;
+  const data=await o.json() as {checked_at:string;entries:ExternalSignal[]};
+  if(!Array.isArray(data.entries)||!Number.isFinite(Date.parse(data.checked_at)))return null;
+  return {checked_at:data.checked_at,entries:data.entries.slice(0,100).filter(x=>typeof x.title==="string"&&x.title.length<=180&&typeof x.artist==="string"&&x.artist.length<=180&&["external","harpa","classic"].includes(x.category)&&typeof x.url==="string"&&x.url.startsWith("https://")&&Number.isFinite(Date.parse(x.observed_at))&&typeof x.evidence==="string"&&typeof x.source==="string")};
+ }catch{return null;}
+}
 
 async function requireAdmin(){
   const user = await getCurrentUserAccessContext();
@@ -54,14 +69,15 @@ async function changeStage(form:FormData){
 export default async function ProductionPage({searchParams}:{searchParams:Promise<{q?:string;notice?:string;filter?:string}>}){
   const db=await requireAdmin();
   const params=await searchParams;
-  const [kits,queueResult,polls,votes,requests,searches,feedback]=await Promise.all([
+  const [kits,queueResult,polls,votes,requests,searches,feedback,external]=await Promise.all([
     getKits(),
     db.from("kit_production_queue").select("*").order("created_at",{ascending:false}),
     db.from("home_poll_options").select("id,label,artist"),
     db.from("home_poll_votes").select("option_id").limit(10000),
     db.from("premium_requests").select("song_name,artist_name,status").eq("request_type","song").in("status",["pending","reviewing"]),
     db.from("usage_tracking").select("metadata").eq("action","catalog_search").order("created_at",{ascending:false}).limit(1000),
-    db.from("feedback_survey_responses").select("song_request").not("song_request","is",null)
+    db.from("feedback_survey_responses").select("song_request").not("song_request","is",null),
+    externalRadar()
   ]);
   const queue=(queueResult.data??[]) as Queue[];
   const signalMap=new Map<string,Signal>();
@@ -102,7 +118,8 @@ export default async function ProductionPage({searchParams}:{searchParams:Promis
       <div className={panel}><h2 className="text-xl font-semibold text-white">Fila de produção</h2><div className="mt-3 space-y-3">{queue.filter(q=>q.status!=="archived").map(q=>{const match=candidates(q.title,kits)[0];return <article key={q.id} className="rounded-2xl border border-border p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold text-white">{q.title}</p><p className="text-xs text-muted">{q.artist||"Artista a confirmar"}</p></div><span className="rounded-full bg-gold-500/10 px-3 py-1 text-xs text-gold-200">{match?.published?"Publicado":stages[q.status]}</span></div>{match?<Link className={button+" mt-3"} href={"/admin/kits/"+match.id+"/editar"}>Gerenciar kit existente</Link>:<form action={changeStage} className="mt-3 flex flex-wrap gap-2"><input type="hidden" name="id" value={q.id}/><select aria-label={"Etapa de "+q.title} name="status" defaultValue={q.status} className={input+" flex-1"}>{Object.entries(stages).filter(([s])=>s!=="published").map(([s,l])=><option key={s} value={s}>{l}</option>)}</select><button className={button}>Salvar</button></form>}</article>})}{!queue.length&&<p className="text-sm text-muted">Nenhuma música na fila.</p>}</div></div>
     </div>
     <div id="radar" className={panel}><h2 className="text-xl font-semibold text-white">Radar de demanda</h2><p className="mt-1 text-sm text-muted">Votos, pedidos pendentes e buscas sem resultado. Termos de busca são sinais, não identificação confirmada de uma música.</p>{sourceErrors>0&&<p role="alert" className="mt-2 text-amber-200">Uma ou mais fontes internas estão indisponíveis; resultados parciais.</p>}<div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">{radar.map(s=><article key={titleKey(s.title)} className="rounded-2xl border border-border p-4"><p className="font-semibold text-white">{s.title}</p><p className="text-xs text-muted">{s.artist||"Artista a conferir"}</p><p className="my-3 text-xs text-cyan-200">{s.votes} votos · {s.requests} pedidos · {s.searches} buscas</p><form action={addSong}><input type="hidden" name="title" value={s.title}/><input type="hidden" name="artist" value={s.artist}/><input type="hidden" name="source" value={s.source}/><button disabled={!!queueResult.error} className={button}>Adicionar à fila</button></form></article>)}</div>{!radar.length&&<p className="mt-3 text-sm text-muted">Sem sugestões disponíveis.</p>}
-    <div className="mt-5 grid gap-3 sm:grid-cols-3">{[["Harpa Cristã","Explorar hinos ainda ausentes"],["Clássicos gospel","Repertório de demanda recorrente"],["Tendências externas","YouTube e interesse de pesquisa"]].map(([t,d])=><div key={t} className="rounded-2xl border border-dashed border-border p-4"><p className="font-semibold text-white">{t}</p><p className="mt-1 text-xs text-muted">{d}</p><p className="mt-2 text-xs text-amber-200">Fonte externa a conectar</p></div>)}</div></div>
+    <div className="mt-6 border-t border-border pt-5"><h3 className="text-lg font-semibold text-white">Radar externo e repertório tradicional</h3><p className="mt-1 text-xs text-muted">{external?"Última coleta: "+external.checked_at+" · ranking externo e seleção editorial separados.":"Fonte externa temporariamente indisponível."}</p>{external&&Date.now()-Date.parse(external.checked_at)>8*86400000&&<p role="alert" className="mt-1 text-amber-200 text-xs">Coleta desatualizada. Não interprete como tendência atual.</p>}
+    <div className="mt-4 grid gap-3 sm:grid-cols-3">{([["external","Em alta"],["harpa","Harpa Cristã"],["classic","Clássicos gospel"]] as const).map(([category,label])=><section key={category} className="rounded-2xl border border-border p-4"><h4 className="font-semibold text-gold-200">{label}</h4>{(external?.entries??[]).filter(s=>s.category===category&&![s.title,...(Array.isArray(s.aliases)?s.aliases.filter(a=>typeof a==="string"):[])].some(t=>candidates(t,kits).length||queue.some(q=>q.title_key===titleKey(t)&&q.status!=="archived"))).map(s=><article key={s.title} className="mt-4 border-t border-border pt-3"><p className="font-medium text-white">{s.title}</p><p className="text-xs text-muted">{s.artist}</p><p className="mt-1 text-xs text-cyan-200">{s.evidence}</p><a href={s.url} target="_blank" rel="noopener noreferrer" className="text-xs underline text-muted">{s.source} · {s.observed_at}</a><form action={addSong} className="mt-2"><input type="hidden" name="title" value={s.title}/><input type="hidden" name="artist" value={s.artist}/><input type="hidden" name="source" value={category}/><button disabled={!!queueResult.error} className={button+" w-full"}>Adicionar à fila</button></form></article>)}</section>)}</div></div></div>
     <div className={panel}><h2 className="text-xl font-semibold text-white">Acervo e duplicidades</h2><form className="mt-4 flex gap-2" method="get"><input aria-label="Pesquisar acervo" name="q" className={input} defaultValue={params.q??""} placeholder="Música ou artista"/><button className={button}>Buscar</button></form><p className="my-3 text-xs text-muted">{filtered.length} registros encontrados</p><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{filtered.map(k=><article key={k.id} className="flex items-center gap-3 rounded-2xl border border-border p-3">{k.cover_url?<img loading="lazy" alt="" src={k.cover_url} className="h-16 w-16 shrink-0 rounded-lg object-cover"/>:<div className="h-16 w-16 shrink-0 rounded-lg bg-background"/>}<div className="min-w-0 flex-1"><p className="truncate font-semibold text-white">{k.name}</p><p className="truncate text-xs text-muted">{k.artist} · {k.published?"Publicado":"Rascunho"}</p><p className="text-xs text-muted">{k.file_count} áudios · {k.tone_count} tons</p><Link href={"/admin/kits/"+k.id+"/editar"} className="text-xs font-semibold text-gold-200">Gerenciar</Link></div></article>)}</div></div>
   </section>;
 }
