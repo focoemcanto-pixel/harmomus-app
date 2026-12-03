@@ -1,0 +1,25 @@
+name: Harmomus Sync validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/harmomus-sync/**'
+      - 'src/components/admin/kit-folder-sync.tsx'
+      - 'src/lib/admin/process-sync-inbox.ts'
+      - 'supabase/migrations/**'
+      - '.github/workflows/harmomus-sync-validation.yml'
+  push:
+    branches: [feat/central-producao-musical]
+permissions:
+  contents: read
+jobs:
+  synthetic-intake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test services/harmomus-sync/inbox-worker.test.mjs
+      - run: python3 -m py_compile services/harmomus-sync/sync-v2.py
