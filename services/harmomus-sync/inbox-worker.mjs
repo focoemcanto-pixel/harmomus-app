@@ -11,6 +11,7 @@ if(!/^Bearer [a-f0-9]{64}$/.test(token)||await hex(new TextEncoder().encode(toke
 if(p[0]!=="v1"||!Object.hasOwn(pilots,p[2]||""))return json({error:"outside-pilot"},404);
 const slug=p[2],pilot=pilots[slug],prefix="incoming/"+slug+"/",manifest=prefix+"manifest.json";
 if(p[1]==="status"&&p.length===3&&req.method==="GET"){const m=await env.INBOX.head(manifest);return json({committed:!!m,tone:pilot.tone});}
+if((p[1]==="upload"||p[1]==="commit")&&!(await env.INBOX.head("approvals/"+slug+".json")))return json({error:"awaiting-admin-approval"},409);
 if(p[1]==="upload"&&p.length===4&&req.method==="PUT"&&voices.includes(p[3])){
 const voice=p[3],size=Number(req.headers.get("Content-Length")),sha=req.headers.get("X-Content-SHA256")||"";
 if(!Number.isInteger(size)||size<128||size>max||!/^[a-f0-9]{64}$/.test(sha))return json({error:"invalid-size-or-hash"},400);
