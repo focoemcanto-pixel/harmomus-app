@@ -26,11 +26,12 @@ export default async function KitsPage() {
     <section className="space-y-4 sm:space-y-6">
       <div className="flex flex-row items-start justify-between gap-3 sm:items-end">
         <PageHeader title="Kits Vocais" description="Gerencie publicação, capas, planos e pastas R2 da biblioteca Harmomus." />
-        <Link href="/admin/kits/novo" className="inline-flex h-10 shrink-0 items-center justify-center rounded-2xl border border-gold-500/40 bg-gold-500/15 px-4 text-xs font-semibold text-gold-200 transition hover:bg-gold-500/25 sm:h-11 sm:px-5 sm:text-sm">
+        <div className="flex flex-wrap justify-end gap-2"><Link href="/admin/kits/novo" className="inline-flex h-10 shrink-0 items-center justify-center rounded-2xl border border-gold-500/40 bg-gold-500/15 px-4 text-xs font-semibold text-gold-200 transition hover:bg-gold-500/25 sm:h-11 sm:px-5 sm:text-sm">
           Novo Kit
-        </Link>
+        </Link></div>
       </div>
 
+      <nav aria-label="Seções de Kits Vocais" className="flex flex-wrap gap-2"><Link aria-current="page" href="/admin/kits" className="rounded-xl border border-gold-500/40 bg-gold-500/15 px-4 py-3 text-sm font-semibold text-gold-200">Acervo</Link><Link href="/admin/kits/producao" className="rounded-xl border border-border px-4 py-3 text-sm text-foreground">Central de produção</Link><Link href="/admin/kits/producao#radar" className="rounded-xl border border-border px-4 py-3 text-sm text-foreground">Radar musical</Link></nav>
       <div className="-mx-3 flex gap-3 overflow-x-auto px-3 pb-1 md:mx-0 md:grid md:grid-cols-4 md:px-0">
         <div className="min-w-[150px] rounded-3xl border border-border bg-surface p-4 shadow-premium sm:p-5">
           <p className="text-[11px] uppercase tracking-[0.18em] text-gold-300 sm:text-xs">Kits</p>

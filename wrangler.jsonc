@@ -3,12 +3,22 @@
   "name": "harmomus-app",
   "main": "cloudflare-worker.ts",
   "compatibility_date": "2026-05-21",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": [
+      "*/5 * * * *"
+    ]
   },
   "assets": {
     "binding": "ASSETS",
     "directory": ".open-next/assets"
-  }
+  },
+  "r2_buckets": [
+    {
+      "binding": "HARMOMUS_SYNC_INBOX",
+      "bucket_name": "harmomus-sync-inbox"
+    }
+  ]
 }
