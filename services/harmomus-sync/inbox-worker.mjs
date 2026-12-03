@@ -1,0 +1,34 @@
+const pilots={"eu-me-alegro-em-ti":{title:"Eu me Alegro em Ti",tone:"A#"},"era-eu":{title:"Era Eu",tone:"F"}};
+const voices=["soprano","contralto","tenor","todos"];
+const max=8*1024*1024;
+const json=(data,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+const hex=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",b)),x=>x.toString(16).padStart(2,"0")).join("");
+export default {async fetch(req,env){try{
+const u=new URL(req.url),p=u.pathname.split("/").filter(Boolean);
+if(u.pathname==="/health"&&req.method==="GET")return json({ok:true,service:"harmomus-sync-inbox",mode:"pilot-private",version:1});
+const token=req.headers.get("Authorization")||"";
+if(!/^Bearer [a-f0-9]{64}$/.test(token)||await hex(new TextEncoder().encode(token.slice(7)))!==env.PAIR_HASH)return json({error:"unauthorized"},401);
+if(p[0]!=="v1"||!Object.hasOwn(pilots,p[2]||""))return json({error:"outside-pilot"},404);
+const slug=p[2],pilot=pilots[slug],prefix="incoming/"+slug+"/",manifest=prefix+"manifest.json";
+if(p[1]==="status"&&p.length===3&&req.method==="GET"){const m=await env.INBOX.head(manifest);return json({committed:!!m,tone:pilot.tone});}
+if(p[1]==="upload"&&p.length===4&&req.method==="PUT"&&voices.includes(p[3])){
+const voice=p[3],size=Number(req.headers.get("Content-Length")),sha=req.headers.get("X-Content-SHA256")||"";
+if(!Number.isInteger(size)||size<128||size>max||!/^[a-f0-9]{64}$/.test(sha))return json({error:"invalid-size-or-hash"},400);
+const key=prefix+voice+".mp3",old=await env.INBOX.head(key);
+if(old)return old.customMetadata?.sha256===sha&&old.size===size?json({ok:true,reused:true}):json({error:"different-file-already-staged"},409);
+if(await env.INBOX.head(manifest))return json({error:"already-committed"},409);
+const bytes=await req.arrayBuffer();if(bytes.byteLength!==size||await hex(bytes)!==sha)return json({error:"checksum"},400);
+const b=new Uint8Array(bytes);if(!(b[0]===73&&b[1]===68&&b[2]===51)&&!(b[0]===255&&(b[1]&224)===224))return json({error:"invalid-mp3-header"},400);
+const saved=await env.INBOX.put(key,bytes,{onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"audio/mpeg"},customMetadata:{sha256:sha}});
+if(!saved){const actual=await env.INBOX.head(key);if(actual?.customMetadata?.sha256!==sha||actual?.size!==size)return json({error:"conflict"},409);}
+return json({ok:true,voice});
+}
+if(p[1]==="commit"&&p.length===3&&req.method==="POST"){
+if(await env.INBOX.head(manifest))return json({ok:true,committed:true,reused:true});
+const files=[];for(const voice of voices){const key=prefix+voice+".mp3",o=await env.INBOX.head(key);if(!o||!o.customMetadata?.sha256)return json({error:"missing-"+voice},409);files.push({voice,key,bytes:o.size,sha256:o.customMetadata.sha256});}
+const m={version:1,slug,title:pilot.title,tone:pilot.tone,files,received_at:new Date().toISOString(),status:"awaiting_processing"};
+await env.INBOX.put(manifest,JSON.stringify(m),{onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}});
+return json({ok:true,committed:true});
+}
+return json({error:"not-found"},404);
+}catch(e){return json({error:"storage-unavailable"},503);}}};
