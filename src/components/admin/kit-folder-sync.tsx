@@ -11,7 +11,7 @@ type FileInfo={voice:Voice;bytes:number};
 type Tone={tone:string;files:FileInfo[];stable:boolean;fingerprint:string};
 type Folder={slug:string;title:string;tones:Tone[]};
 type Inventory={version:number;seen_at:string;folders:Folder[]};
-type Bucket={get(key:string):Promise<{json():Promise<unknown>}|null>;head(key:string):Promise<unknown|null>;put(key:string,value:string,options?:{onlyIf?:{etagDoesNotMatch:string};httpMetadata?:{contentType:string}}):Promise<unknown|null>};
+type Bucket={get(key:string):Promise<{json():Promise<unknown>;etag:string}|null>;head(key:string):Promise<unknown|null>;put(key:string,value:string,options?:{onlyIf?:{etagDoesNotMatch?:string;etagMatches?:string};httpMetadata?:{contentType:string}}):Promise<unknown|null>};
 type CatalogItem={id:string;slug:string;name:string;published:boolean|null};
 const route="/admin/kits/producao";
 const normalize=(s:string)=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
@@ -45,11 +45,14 @@ async function approve(form:FormData){
    if(error)message="Não foi possível conferir duplicidades.";
    else if((data??[]).some((k:CatalogItem)=>same(f,k)))message="A música já existe no acervo. Use o cadastro existente.";
    else if(await b.head("incoming/"+slug+"/manifest.json"))message="Este kit já foi recebido.";
-   else if(await b.head("approvals/"+slug+".json"))message="Já existe uma autorização para esta pasta. Não foi criada uma segunda.";
    else{
+    const old=await b.get("approvals/"+slug+".json");
+    const previous=old?await old.json() as {expires_at?:string;fingerprint?:string}:null;
+    if(previous&&Date.parse(previous.expires_at??"")>Date.now()){message="Já existe uma autorização ativa.";}else if(previous&&previous.fingerprint!==fingerprint){message="Os arquivos mudaram após a autorização anterior. A revisão do envio parcial é necessária.";}else{
     const approval={slug,title:f.title,tone:t.tone,fingerprint:t.fingerprint,files:t.files,approved_at:new Date().toISOString(),expires_at:new Date(Date.now()+24*60*60*1000).toISOString()};
-    const wrote=await b.put("approvals/"+slug+".json",JSON.stringify(approval),{onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}});
+    const wrote=await b.put("approvals/"+slug+".json",JSON.stringify(approval),{onlyIf:old?{etagMatches:old.etag}:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}});
     message=wrote?"Envio autorizado. O Mac enviará os quatro arquivos quando estiver conectado.":"A autorização já foi registrada.";
+    }
    }
   }
  }catch{message="Falha na conexão com a caixa privada. Tente novamente sem reenviar os arquivos manualmente.";}
@@ -62,11 +65,11 @@ export async function KitFolderSync({kits}:{kits:CatalogItem[]}){
  if(!inv)return <section id="pasta" className="rounded-3xl border border-border bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p className="mt-2 text-sm text-muted">Aguardando primeiro inventário do sincronizador atualizado. Nenhum áudio será enviado sem sua autorização.</p><Link href={route} className={button+" mt-3"}>Atualizar</Link></section>;
  const current=inv;
  const freshNow=fresh(current),pending=current.folders.filter(f=>!kits.some(k=>same(f,k)));
- const rows=await Promise.all(pending.map(async f=>({folder:f,approval:await b.head("approvals/"+f.slug+".json"),receipt:await b.head("incoming/"+f.slug+"/manifest.json")})));
+ const rows=await Promise.all(pending.map(async f=>{try{const a=await b.get("approvals/"+f.slug+".json");const approval=a?await a.json() as {expires_at?:string}:null;return {folder:f,approval:!!approval&&Date.parse(approval.expires_at??"")>Date.now(),receipt:!!await b.head("incoming/"+f.slug+"/manifest.json"),error:false};}catch{return {folder:f,approval:false,receipt:false,error:true};}}));
  return <section id="pasta" className="rounded-3xl border border-border bg-surface p-4 shadow-premium sm:p-6">
  <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-gold-300">Harmomus Sync</p><h2 className="mt-1 text-xl font-semibold text-white">Pasta de gravações</h2><p className="mt-1 text-xs text-muted">Última leitura: {new Date(current.seen_at).toLocaleString("pt-BR",{timeZone:"America/Bahia"})}</p></div><span className={freshNow?"text-emerald-300":"text-amber-300"}>{freshNow?"Inventário atualizado":"Mac offline ou leitura atrasada"}</span></div>
  <p className="mt-3 text-sm text-muted">{current.folders.length} pastas detectadas · {pending.length} ainda não identificadas no catálogo. Apenas metadados são sincronizados antes da sua autorização.</p>
- <div className="mt-4 grid gap-3 lg:grid-cols-2">{rows.map(({folder:f,approval,receipt})=><article key={f.slug} className="rounded-2xl border border-border p-4"><h3 className="font-semibold text-white">{f.title}</h3><p className="mt-1 text-xs text-muted">{receipt?"Recebido na caixa privada — preparação pendente":approval?"Envio autorizado":"Ainda não enviado"}</p>{!f.tones.length&&<p className="mt-2 text-sm text-amber-200">Tom não identificado. Nenhum envio permitido.</p>}{f.tones.map(t=><div key={t.tone} className="mt-3 rounded-xl bg-background/50 p-3"><div className="flex justify-between text-sm"><span>Tom {t.tone}</span><span>{t.files.length}/4 faixas</span></div><div className="my-2 grid grid-cols-2 gap-1 text-xs">{voices.map(v=><span key={v} className={t.files.some(a=>a.voice===v)?"text-emerald-300":"text-muted"}>{t.files.some(a=>a.voice===v)?"✓":"○"} {v}</span>)}</div>{!receipt&&!approval&&<form action={approve}><input type="hidden" name="slug" value={f.slug}/><input type="hidden" name="tone" value={t.tone}/><input type="hidden" name="fingerprint" value={t.fingerprint}/><button className={button+" w-full disabled:opacity-40"} disabled={!ready(t)||!freshNow}>{ready(t)?"Subir kit automaticamente":"Aguardando arquivos estáveis"}</button></form>}</div>)}</article>)}</div>
+ <div className="mt-4 grid gap-3 lg:grid-cols-2">{rows.map(({folder:f,approval,receipt,error})=><article key={f.slug} className="rounded-2xl border border-border p-4"><h3 className="font-semibold text-white">{f.title}</h3><p className="mt-1 text-xs text-muted">{error?"Erro ao consultar a caixa privada":receipt?"Recebido na caixa privada — preparação pendente":approval?"Envio autorizado":"Ainda não enviado"}</p>{!f.tones.length&&<p className="mt-2 text-sm text-amber-200">Tom não identificado. Nenhum envio permitido.</p>}{f.tones.map(t=><div key={t.tone} className="mt-3 rounded-xl bg-background/50 p-3"><div className="flex justify-between text-sm"><span>Tom {t.tone}</span><span>{t.files.length}/4 faixas</span></div><div className="my-2 grid grid-cols-2 gap-1 text-xs">{voices.map(v=><span key={v} className={t.files.some(a=>a.voice===v)?"text-emerald-300":"text-muted"}>{t.files.some(a=>a.voice===v)?"✓":"○"} {v}</span>)}</div>{!receipt&&!approval&&<form action={approve}><input type="hidden" name="slug" value={f.slug}/><input type="hidden" name="tone" value={t.tone}/><input type="hidden" name="fingerprint" value={t.fingerprint}/><button className={button+" w-full disabled:opacity-40"} disabled={error||!ready(t)||!freshNow}>{ready(t)?"Subir kit automaticamente":"Aguardando arquivos estáveis"}</button></form>}</div>)}</article>)}</div>
  {!pending.length&&<p className="mt-3 text-sm text-muted">Nenhuma pasta nova em relação ao acervo atual.</p>}
  <div className="mt-4 flex flex-wrap gap-2"><Link className={button} href={route+"#pasta"}>Atualizar leitura</Link><Link className={button} href="/admin/kits/novo">Importação manual</Link></div>
  </section>;
