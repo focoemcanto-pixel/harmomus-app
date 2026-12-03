@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
 
 import { CHROMATIC_TONES_SHARP, getSignedSemitoneDistance, normalizeTone, type CanonicalTone } from "@/lib/music/tones";
 import { resolveGeneratedTone } from "@/lib/audio/resolve-generated-tone";
@@ -104,6 +105,8 @@ async function resetOrCreateJob(supabase: any, job: JobPayload) {
 }
 
 export async function POST(request: Request) {
+  const current = await getCurrentUserAccessContext();
+  if (!current.isAdmin) return NextResponse.json({ error: "Acesso negado." }, { status: current.isGuest ? 401 : 403 });
   const supabase = createSupabaseAdminClient();
   const body = (await request.json().catch(() => ({}))) as {
     sourceAudioFileId?: string;
