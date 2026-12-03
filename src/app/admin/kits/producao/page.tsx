@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getKits } from "@/lib/data/kits";
+import { KitFolderSync } from "@/components/admin/kit-folder-sync";
 
 export const dynamic = "force-dynamic";
 const route = "/admin/kits/producao";
@@ -87,14 +88,15 @@ export default async function ProductionPage({searchParams}:{searchParams:Promis
   const sourceErrors=[polls,votes,requests,searches,feedback].filter(r=>r.error).length;
   return <section className="space-y-5 pb-8">
     <header className="rounded-3xl border border-gold-500/20 bg-gradient-to-br from-surface via-surface to-background p-5 sm:p-8">
-      <p className="text-xs font-bold uppercase tracking-[.22em] text-gold-300">Harmomus Studio</p>
+      <p className="text-xs font-bold uppercase tracking-[.22em] text-gold-300">Kits Vocais · Harmomus Studio</p>
       <h1 className="mt-2 text-3xl font-bold text-white sm:text-4xl">Central de produção</h1>
       <p className="mt-2 max-w-xl text-sm text-muted">Do radar de repertório à gravação, importação e aprovação final. Seu acervo em uma única visão.</p>
-      <nav className="mt-5 flex flex-wrap gap-2"><Link className={button} href="/admin/kits/novo">Importar pasta de kit</Link><Link className={button} href="/admin/kits">Gerenciar acervo</Link><a className={button} href="#radar">Radar</a></nav>
+      <nav aria-label="Seções de Kits Vocais" className="mt-5 flex flex-wrap gap-2"><Link className={button} href="/admin/kits">Acervo</Link><a className={button+" ring-1 ring-gold-400"} href="#pasta">Central de produção</a><a className={button} href="#radar">Radar musical</a></nav>
     </header>
     {params.notice&&<p role="status" className="rounded-xl border border-gold-500/30 p-3 text-sm text-gold-200">{params.notice}</p>}
     {queueResult.error&&<p role="alert" className="rounded-xl border border-amber-500/30 p-3 text-sm text-amber-200">Fila indisponível. Verifique a migração do banco; o acervo não foi alterado.</p>}
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[["Publicados",kits.filter(k=>k.published).length],["Na produção",queue.filter(q=>!["published","archived"].includes(q.status)).length],["Votos",votes.error?"—":(votes.data??[]).length],["Busca sem resultado",searches.error?"—":(searches.data??[]).filter((s:any)=>s.metadata?.found===false).length]].map(([label,value])=><div key={label} className={panel}><p className="text-xs uppercase tracking-wider text-muted">{label}</p><p className="mt-2 text-3xl font-semibold text-white">{value}</p></div>)}</div>
+    <KitFolderSync kits={kits}/>
     <div className="grid gap-4 lg:grid-cols-2">
       <div className={panel}><h2 className="text-xl font-semibold text-white">Adicionar música</h2><p className="mt-1 text-sm text-muted">Verificação de título no acervo e na fila antes de gravar.</p><form action={addSong} className="mt-4 space-y-3"><label className="block text-sm text-muted">Música<input name="title" required maxLength={180} className={input} placeholder="Nome da música"/></label><label className="block text-sm text-muted">Artista<input name="artist" maxLength={180} className={input} placeholder="Artista ou ministério"/></label><button disabled={!!queueResult.error} className={button}>Verificar e adicionar</button></form></div>
       <div className={panel}><h2 className="text-xl font-semibold text-white">Fila de produção</h2><div className="mt-3 space-y-3">{queue.filter(q=>q.status!=="archived").map(q=>{const match=candidates(q.title,kits)[0];return <article key={q.id} className="rounded-2xl border border-border p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-semibold text-white">{q.title}</p><p className="text-xs text-muted">{q.artist||"Artista a confirmar"}</p></div><span className="rounded-full bg-gold-500/10 px-3 py-1 text-xs text-gold-200">{match?.published?"Publicado":stages[q.status]}</span></div>{match?<Link className={button+" mt-3"} href={"/admin/kits/"+match.id+"/editar"}>Gerenciar kit existente</Link>:<form action={changeStage} className="mt-3 flex flex-wrap gap-2"><input type="hidden" name="id" value={q.id}/><select aria-label={"Etapa de "+q.title} name="status" defaultValue={q.status} className={input+" flex-1"}>{Object.entries(stages).filter(([s])=>s!=="published").map(([s,l])=><option key={s} value={s}>{l}</option>)}</select><button className={button}>Salvar</button></form>}</article>})}{!queue.length&&<p className="text-sm text-muted">Nenhuma música na fila.</p>}</div></div>
