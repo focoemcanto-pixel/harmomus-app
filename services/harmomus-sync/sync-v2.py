@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Report folder metadata; upload only explicitly approved complete snapshots."""
 import argparse, hashlib, json, os, pathlib, re, stat, time, unicodedata, urllib.request
+import getpass
+import plistlib
+import secrets
+import subprocess
+import sys
+import urllib.error
 BASE="https://harmomus-sync-inbox.focoemcanto.workers.dev"
 VOICES=("soprano","contralto","tenor","todos")
 ALIASES={"copntralto":"contralto","cpontralto":"contralto","todas":"todos"}
@@ -81,16 +87,142 @@ def run(root,token,send=request):
         except Exception as exc:results.append({"slug":slug,"status":"bloqueado","reason":str(exc)[:160]})
     return {"mode":"approval-only","folders":len(folders),"results":results}
 
+LABEL = "com.harmomus.sync"
+
+def private_write(path, data):
+    temporary = path.with_name(path.name + ".new")
+    with temporary.open("wb") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(data)
+    os.replace(temporary, path)
+
+def authorized(token):
+    if not re.fullmatch("[a-f0-9]{64}", token):
+        return False
+    try:
+        return isinstance(request("/v2/approvals", token).get("jobs"), list)
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            return False
+        raise
+
+def install(root, existing_token, reconnect):
+    if sys.platform != "darwin" or os.getuid() == 0:
+        raise RuntimeError("Abra o instalador no macOS com a sua conta, sem sudo.")
+    home = pathlib.Path.home()
+    if not root:
+        candidates = [home / "Desktop" / name for name in ("1- Harmomus", "1-Harmomus")]
+        folders = [path for path in candidates if path.is_dir()]
+        if len(folders) != 1:
+            raise RuntimeError("Informe a pasta de gravações com --root.")
+        root = folders[0]
+    root = root.resolve(strict=True)
+    folders, _ = scan(root)
+    if not folders:
+        raise RuntimeError("Nenhuma pasta de kit encontrada. Confira o acesso à Mesa do macOS.")
+
+    support = home / "Library" / "Application Support" / "Harmomus Sync"
+    support.mkdir(mode=0o700, parents=True, exist_ok=True)
+    support.chmod(0o700)
+    token_file = support / "device-token"
+    pending_file = support / "device-token.pending"
+    token = None
+    if not reconnect:
+        for candidate in (pending_file, existing_token, token_file):
+            if candidate and candidate.is_file():
+                value = candidate.read_text().strip()
+                if authorized(value):
+                    token = value
+                    break
+    if not token:
+        code = getpass.getpass("Cole o código exibido na Central de produção: ").strip().lower()
+        if not re.fullmatch("[a-f0-9]{64}", code):
+            raise RuntimeError("Código de pareamento inválido.")
+        token = secrets.token_hex(32)
+        private_write(pending_file, token.encode())
+        headers = {"X-Pairing-Code": code, "X-Device-Hash": hashlib.sha256(token.encode()).hexdigest()}
+        try:
+            paired = request("/v2/pair", "", "POST", b"", headers).get("ok") is True
+        except urllib.error.HTTPError as error:
+            if error.code not in (401, 409):
+                raise
+            paired = False
+        if not paired and not authorized(token):
+            raise RuntimeError("Código expirado ou já utilizado. Gere um novo código na Central.")
+    private_write(token_file, token.encode())
+    pending_file.unlink(missing_ok=True)
+    script = support / "sync-v2.py"
+    private_write(script, pathlib.Path(__file__).read_bytes())
+    status = support / "status.json"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    plist = agents / (LABEL + ".plist")
+    domain = "gui/" + str(os.getuid())
+    service = domain + "/" + LABEL
+    bundle = {
+        "Label": LABEL,
+        "ProgramArguments": [
+            sys.executable, str(script), "--root", str(root),
+            "--token-file", str(token_file), "--status-file", str(status), "--quiet"
+        ],
+        "RunAtLoad": True,
+        "StartInterval": 300,
+    }
+    previous = plist.read_bytes() if plist.is_file() else None
+    loaded = subprocess.run(["/bin/launchctl", "print", service], capture_output=True).returncode == 0
+    if loaded:
+        subprocess.run(["/bin/launchctl", "bootout", service], check=True)
+    private_write(plist, plistlib.dumps(bundle))
+    started = time.time()
+    boot = subprocess.run(["/bin/launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+    if boot.returncode:
+        if previous:
+            private_write(plist, previous)
+            if loaded:
+                subprocess.run(["/bin/launchctl", "bootstrap", domain, str(plist)], capture_output=True)
+        else:
+            plist.unlink(missing_ok=True)
+        raise RuntimeError("O macOS recusou o LaunchAgent: " + boot.stderr.strip())
+    for _ in range(30):
+        if status.is_file() and status.stat().st_mtime >= started:
+            result = json.loads(status.read_text())
+            if result.get("error"):
+                raise RuntimeError("O agente foi instalado, mas a sincronização falhou: " + result["error"])
+            print(f"Harmomus Sync ativo. A Central recebeu {result['folders']} pastas.")
+            return
+        time.sleep(1)
+    raise RuntimeError("O agente foi registrado. O primeiro inventário ainda não foi confirmado.")
+
 def main():
-    p=argparse.ArgumentParser()
-    p.add_argument("--root",type=pathlib.Path,required=True)
-    p.add_argument("--token-file",type=pathlib.Path,required=True)
-    p.add_argument("--status-file",type=pathlib.Path,required=True)
-    a=p.parse_args();token=a.token_file.read_text().strip()
-    if not re.fullmatch("[a-f0-9]{64}",token):raise SystemExit("credencial inválida")
-    try:result=run(a.root,token)
-    except Exception as e:result={"mode":"approval-only","error":str(e)[:160]}
-    a.status_file.parent.mkdir(parents=True,exist_ok=True)
-    tmp=a.status_file.with_suffix(".tmp");tmp.write_text(json.dumps(result,ensure_ascii=False,indent=2));os.replace(tmp,a.status_file)
-    print(json.dumps(result,ensure_ascii=False));return int("error" in result)
-if __name__=="__main__":raise SystemExit(main())
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=pathlib.Path)
+    parser.add_argument("--token-file", type=pathlib.Path)
+    parser.add_argument("--status-file", type=pathlib.Path)
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--reconnect", action="store_true")
+    parser.add_argument("--quiet", action="store_true")
+    args = parser.parse_args()
+    if args.install:
+        try:
+            install(args.root, args.token_file, args.reconnect)
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+            raise SystemExit(str(error)) from None
+        return 0
+    if not (args.root and args.token_file and args.status_file):
+        parser.error("informe --root, --token-file e --status-file, ou use --install")
+    try:
+        token = args.token_file.read_text().strip()
+        if not re.fullmatch("[a-f0-9]{64}", token):
+            raise ValueError("credencial inválida")
+        result = run(args.root, token)
+    except Exception as error:
+        result = {"mode":"approval-only", "error":str(error)[:160]}
+    args.status_file.parent.mkdir(parents=True, exist_ok=True)
+    private_write(args.status_file, json.dumps(result, ensure_ascii=False, indent=2).encode())
+    if not args.quiet:
+        print(json.dumps(result, ensure_ascii=False))
+    return int("error" in result)
+
+if __name__ == "__main__":
+    raise SystemExit(main())

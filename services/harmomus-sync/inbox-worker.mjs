@@ -8,6 +8,22 @@ const slugOK=s=>typeof s==="string"&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s)&&s.len
 const toneOK=s=>typeof s==="string"&&/^[A-G](?:#|b)?$/.test(s);
 const canonical=s=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,70).replace(/-$/,"");
 async function readJSON(bucket,key){const o=await bucket.get(key);return o?await o.json():null;}
+const pairingKey = "device/pairing.json";
+const digestOK = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+
+async function activateDevice(req, bucket, paired, object) {
+ const code = req.headers.get("X-Pairing-Code");
+ const digest = req.headers.get("X-Device-Hash");
+ if (!digestOK(code) || !digestOK(digest) || !object || !paired?.pending ||
+     Date.parse(paired.pending.expiresAt) <= Date.now() ||
+     await hex(new TextEncoder().encode(code)) !== paired.pending.hash) {
+  return json({error:"invalid-or-expired-pairing"}, 401);
+ }
+ const created = await bucket.put(pairingKey, JSON.stringify({
+  activeHash: digest, activatedAt: new Date().toISOString(),
+ }), { onlyIf: { etagMatches: object.etag }, httpMetadata: { contentType: "application/json" } });
+ return created ? json({ok:true}) : json({error:"pairing-already-used"}, 409);
+}
 async function v2(req,env,p){
 const bucket=env.INBOX;
 if(p[1]==="inventory"&&p.length===2&&req.method==="POST"){
@@ -67,7 +83,14 @@ export default {async fetch(req,env){try{
 const u=new URL(req.url),p=u.pathname.split("/").filter(Boolean);
 if(u.pathname==="/health"&&req.method==="GET")return json({ok:true,service:"harmomus-sync-inbox",mode:"admin-approval",version:2});
 const token=req.headers.get("Authorization")||"";
-if(!/^Bearer [a-f0-9]{64}$/.test(token)||await hex(new TextEncoder().encode(token.slice(7)))!==env.PAIR_HASH)return json({error:"unauthorized"},401);
+const isPairing=u.pathname==="/v2/pair"&&req.method==="POST";
+if (!isPairing && !/^Bearer [a-f0-9]{64}$/.test(token)) return json({error:"unauthorized"},401);
+if (isPairing && (!digestOK(req.headers.get("X-Pairing-Code")) || !digestOK(req.headers.get("X-Device-Hash")))) return json({error:"invalid-or-expired-pairing"},401);
+const pairingObject = await env.INBOX.get(pairingKey);
+const pairing = pairingObject ? await pairingObject.json() : null;
+if (isPairing) return await activateDevice(req,env.INBOX,pairing,pairingObject);
+const activeHash = pairing?.activeHash ?? env.PAIR_HASH;
+if (await hex(new TextEncoder().encode(token.slice(7))) !== activeHash) return json({error:"unauthorized"},401);
 if(p[0]==="v2")return await v2(req,env,p);
 if(p[0]!=="v1"||!Object.hasOwn(pilots,p[2]||""))return json({error:"outside-pilot"},404);
 const slug=p[2],pilot=pilots[slug],prefix="incoming/"+slug+"/",manifest=prefix+"manifest.json";
