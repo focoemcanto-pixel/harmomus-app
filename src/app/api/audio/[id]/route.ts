@@ -30,6 +30,7 @@ type CachedKit = {
   name: string;
   artist: string | null;
   cover_url: string | null;
+  published: boolean | null;
   description: string | null;
   lyrics: string | null;
   required_plan: string | null;
@@ -232,7 +233,7 @@ async function getCachedKit(supabase: any, kitId: string) {
   const startedAt = nowMs();
   const { data } = await supabase
     .from("kits")
-    .select("id,slug,name,artist,cover_url,description,lyrics,required_plan,allowed_plan_slugs,original_tone,default_tone,allow_pitch_shift,max_pitch_shift_semitones")
+    .select("id,slug,name,artist,cover_url,description,lyrics,published,required_plan,allowed_plan_slugs,original_tone,default_tone,allow_pitch_shift,max_pitch_shift_semitones")
     .eq("id", kitId)
     .maybeSingle();
 
@@ -268,7 +269,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const kit = kitResult.data;
   const plans = plansResult.plans;
 
-  if (!kit) {
+  if (!kit || (!context.isAdmin && kit.published !== true)) {
     logAudioRoutePerf(id, "kit_not_found", { totalMs: nowMs() - startedAt, audioFileMs, parallelMs, audioFileCacheHit: audioFileResult.cacheHit, kitCacheHit: kitResult.cacheHit, range: rangeLabel });
     return new Response("Kit não encontrado.", { status: 404 });
   }

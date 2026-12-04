@@ -18,6 +18,11 @@ insert into public.kit_production_queue (title,artist,title_key,status) values
  ('Escudo e Proteção','Diante do Trono','escudo e protecao','planned')
 on conflict (title_key) do nothing;
 
+-- Restrict public audio metadata to tracks from published kits. The existing
+-- administrative policy continues to allow authenticated admins to review drafts.
+alter policy "Public can read kit audio files" on public.kit_audio_files
+  using (exists (select 1 from public.kits where kits.id = kit_audio_files.kit_id and kits.published is true));
+
 -- A receipt is committed atomically with its draft, sources and preview.
 -- Repeated calls return the same draft; a pre-existing catalogue entry is never changed.
 create table if not exists public.kit_sync_receipts (
@@ -48,7 +53,7 @@ begin
   if jsonb_array_length(p_files)<>4 or
     (select count(distinct x->>'voice') from jsonb_array_elements(p_files) x)<>4
   then raise exception 'incomplete_voices'; end if;
-  v_title_key := trim(regexp_replace(regexp_replace(lower(normalize(regexp_replace(p_title,'[[:space:]]*\([^)]*\)[[:space:]]*$',''),NFD)),'[̀-ͯ]','','g'),'[^a-z0-9]+',' ','g'));
+  v_title_key := trim(regexp_replace(regexp_replace(lower(normalize(regexp_replace(p_title,'[[:space:]]*[(][^)]*[)][[:space:]]*$',''),NFD)),'[̀-ͯ]','','g'),'[^a-z0-9]+',' ','g'));
   perform pg_advisory_xact_lock(hashtextextended('harmomus:sync:'||p_slug,0));
   perform pg_advisory_xact_lock(hashtextextended('harmomus:title:'||v_title_key,0));
   select kit_id,manifest_sha256 into v_kit,v_existing_hash from public.kit_sync_receipts where slug=p_slug;
@@ -57,7 +62,7 @@ begin
     return v_kit;
   end if;
   if exists(select 1 from public.kits k where k.slug=p_slug
-     or trim(regexp_replace(regexp_replace(lower(normalize(regexp_replace(k.name,'[[:space:]]*\([^)]*\)[[:space:]]*$',''),NFD)),'[̀-ͯ]','','g'),'[^a-z0-9]+',' ','g'))=v_title_key)
+     or trim(regexp_replace(regexp_replace(lower(normalize(regexp_replace(k.name,'[[:space:]]*[(][^)]*[)][[:space:]]*$',''),NFD)),'[̀-ͯ]','','g'),'[^a-z0-9]+',' ','g'))=v_title_key)
   then raise exception 'catalog_duplicate'; end if;
   -- Never derive artist, plan or vocal range from a filename.
   insert into public.kits(name,slug,artist,r2_folder,published,original_tone,default_tone,allow_pitch_shift,max_pitch_shift_semitones,preview_start_seconds,preview_duration_seconds)

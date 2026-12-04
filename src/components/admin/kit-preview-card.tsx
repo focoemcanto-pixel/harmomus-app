@@ -56,6 +56,7 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
   const [durationSeconds, setDurationSeconds] = useState(clamp(Number(initialDurationSeconds ?? 10) || 10, 3, 30));
   const [audioDuration, setAudioDuration] = useState(180);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [audioError, setAudioError] = useState(false);
   const [playheadSeconds, setPlayheadSeconds] = useState(Math.max(0, Number(initialStartSeconds ?? 0) || 0));
   const [isPending, startTransition] = useTransition();
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -141,6 +142,7 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
     const audio = audioRef.current;
     if (!audio || !audioFileId) return;
     protectAudioElement(audio);
+    setAudioError(false);
 
     clearPreviewTimer();
     audio.pause();
@@ -152,6 +154,7 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
 
     await audio.play().catch(() => {
       setIsPlaying(false);
+      setAudioError(true);
     });
 
     if (!audio.paused) {
@@ -174,7 +177,7 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
   }
 
   return (
-    <section className="rounded-xl border border-cyan-400/20 bg-cyan-400/5 p-5 shadow-premium">
+    <section id="previa" className="rounded-xl border border-cyan-400/20 bg-cyan-400/5 p-5 shadow-premium">
       <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
         <div>
           <p className="text-sm font-semibold text-cyan-100">Preview do kit</p>
@@ -191,12 +194,12 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
 
           <label className="block space-y-2 text-sm">
             <span className="text-muted">Arquivo do preview</span>
-            <select value={audioFileId} onChange={(event) => { stopPreview(true); setAudioFileId(event.target.value); setStartSeconds(0); setPlayheadSeconds(0); }} className="w-full rounded-lg border border-border bg-surface-muted px-3 py-2 text-foreground">
+            <select value={audioFileId} onChange={(event) => { stopPreview(true); setAudioError(false); setAudioFileId(event.target.value); setStartSeconds(0); setPlayheadSeconds(0); }} className="w-full rounded-lg border border-border bg-surface-muted px-3 py-2 text-foreground">
               {audioFiles.map((file) => <option key={file.id} value={file.id}>{resolveAudioLabel(file)}</option>)}
             </select>
           </label>
 
-          <audio ref={audioRef} src={audioFileId ? `/api/audio/${audioFileId}` : undefined} preload="metadata" controlsList="nodownload noplaybackrate" onContextMenu={(event) => event.preventDefault()} onLoadedMetadata={(event) => { protectAudioElement(event.currentTarget); const duration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 180; setAudioDuration(duration); setPlayheadSeconds(startSeconds); }} onTimeUpdate={(event) => { if (isPlaying) setPlayheadSeconds(event.currentTarget.currentTime); }} onEnded={() => { stopPreview(true); }} />
+          <audio ref={audioRef} src={audioFileId ? `/api/audio/${audioFileId}/preview?admin=1` : undefined} onError={() => setAudioError(true)} preload="metadata" controlsList="nodownload noplaybackrate" onContextMenu={(event) => event.preventDefault()} onLoadedMetadata={(event) => { protectAudioElement(event.currentTarget); const duration = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 180; setAudioDuration(duration); setPlayheadSeconds(startSeconds); }} onTimeUpdate={(event) => { if (isPlaying) setPlayheadSeconds(event.currentTarget.currentTime); }} onEnded={() => { stopPreview(true); }} />
 
           <div>
             <div ref={scrubberRef} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} className="relative flex h-28 touch-none cursor-ew-resize items-center gap-1 overflow-hidden rounded-2xl border border-white/10 bg-black/35 px-4">
@@ -228,6 +231,7 @@ export function KitPreviewCard({ audioFiles, initialAudioFileId, initialStartSec
             <button type="button" disabled={isPending} onClick={() => void playPreview()} className="rounded-lg border border-white/15 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60">{isPlaying ? "Reiniciar preview" : "Testar preview"}</button>
             <button type="submit" disabled={isPending} className="rounded-lg border border-cyan-300/50 bg-cyan-300/15 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/25 disabled:cursor-not-allowed disabled:opacity-70">{isPending ? "Salvando..." : "Salvar preview"}</button>
           </div>
+          {audioError && <p role="alert" className="text-sm text-red-200">Não foi possível ouvir esta faixa. Confira o arquivo e tente novamente.</p>}
           {isPending ? <p className="text-xs text-cyan-100">Salvando o trecho selecionado e atualizando a vitrine...</p> : null}
         </form>
       ) : (

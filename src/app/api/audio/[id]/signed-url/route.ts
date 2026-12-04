@@ -30,6 +30,7 @@ type CachedKit = {
   name: string;
   artist: string | null;
   cover_url: string | null;
+  published: boolean | null;
   description: string | null;
   lyrics: string | null;
   required_plan: string | null;
@@ -96,7 +97,7 @@ async function getCachedKit(supabase: any, kitId: string) {
 
   const { data } = await supabase
     .from("kits")
-    .select("id,slug,name,artist,cover_url,description,lyrics,required_plan,allowed_plan_slugs,original_tone,default_tone,allow_pitch_shift,max_pitch_shift_semitones")
+    .select("id,slug,name,artist,cover_url,description,lyrics,published,required_plan,allowed_plan_slugs,original_tone,default_tone,allow_pitch_shift,max_pitch_shift_semitones")
     .eq("id", kitId)
     .maybeSingle();
 
@@ -131,7 +132,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     }
 
     const kit = await getCachedKit(supabase, audioFile.kit_id);
-    if (!kit) {
+    if (!kit || (!context.isAdmin && kit.published !== true)) {
       return NextResponse.json({ error: "Kit não encontrado." }, { status: 404 });
     }
 
