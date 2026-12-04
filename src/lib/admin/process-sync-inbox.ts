@@ -17,34 +17,10 @@ function parse(raw:string,slug:string):Receipt{
  for(const f of m.files){if(!VOICES.includes(f.voice)||seen.has(f.voice)||f.key!=="incoming/"+slug+"/"+f.voice+".mp3"||!Number.isSafeInteger(f.bytes)||f.bytes<128||f.bytes>MAX_BYTES||!hashOK(f.sha256))throw Error("invalid_audio_entry");seen.add(f.voice);}
  return m as Receipt;
 }
-type AudioObject = { size: number; customMetadata?: Record<string, string> };
-type AudioBucket = {
- head(key: string): Promise<AudioObject | null>;
- put(key: string, value: ArrayBuffer, options: {
-  onlyIf: { etagDoesNotMatch: string };
-  httpMetadata: { contentType: string; cacheControl: string };
-  customMetadata: { sha256: string };
- }): Promise<AudioObject | null>;
-};
-export type SyncBindings = { HARMOMUS_SYNC_INBOX?: Inbox; HARMOMUS_AUDIO_BUCKET?: AudioBucket };
+export type SyncBindings = { HARMOMUS_SYNC_INBOX?: Inbox };
 
-async function copyImmutable(bucket: AudioBucket, key: string, bytes: ArrayBuffer, digest: string) {
- const created = await bucket.put(key, bytes, {
-  onlyIf: { etagDoesNotMatch: "*" },
-  httpMetadata: { contentType: "audio/mpeg", cacheControl: "private, no-store" },
-  customMetadata: { sha256: digest },
- });
- if (created) return;
-
- const existing = await bucket.head(key);
- if (existing?.customMetadata?.sha256 !== digest || existing.size !== bytes.byteLength) {
-  throw Error("audio_destination_conflict");
- }
-}
-export async function processSyncReceipt(inbox:Inbox,audio:AudioBucket,slug:string){
- if(!slugOK(slug))throw Error("invalid_slug");
- const base=(process.env.R2_PUBLIC_BASE_URL||process.env.R2_PUBLIC_URL_BASE||"").trim().replace(/\/$/,"");
- if(!base.startsWith("https://"))throw Error("missing_audio_public_url");
+export async function processSyncReceipt(inbox: Inbox, slug: string) {
+ if (!slugOK(slug)) throw Error("invalid_slug");
  const prefix="incoming/"+slug+"/";
  const obj=await inbox.get(prefix+"manifest.json");if(!obj)throw Error("manifest_missing");
  const raw=await obj.text();if(raw.length>16000)throw Error("manifest_too_large");
@@ -61,19 +37,23 @@ export async function processSyncReceipt(inbox:Inbox,audio:AudioBucket,slug:stri
  if(prior&&(catalogResult.data??[]).some((k:any)=>k.id===prior.kit_id&&k.published))return {kitId:prior.kit_id,status:"already_published"};
  let kitId=prior?.kit_id as string|undefined;
  if(!kitId){
-  // Verify all four payloads before writing a single destination object.
-  const data=[];
-  for(const f of m.files){
-   const o=await inbox.get(f.key);if(!o)throw Error("source_missing");
-   const bytes=await o.arrayBuffer();
-   if(bytes.byteLength!==f.bytes||await sha(bytes)!==f.sha256)throw Error("source_checksum");
-   const b=new Uint8Array(bytes);if(!(b[0]===73&&b[1]===68&&b[2]===51)&&!(b[0]===255&&(b[1]&224)===224))throw Error("invalid_mp3");
-   const key="audio/"+slug+"/"+tone+"/"+f.voice+"/"+f.voice+"-"+f.sha256+".mp3";
-   data.push({f,bytes,key});
+  // Keep the verified source objects in the private inbox, including after publication.
+  for (const file of m.files) {
+   const object = await inbox.get(file.key);
+   if (!object) throw Error("source_missing");
+   const bytes = await object.arrayBuffer();
+   if (bytes.byteLength !== file.bytes || await sha(bytes) !== file.sha256) {
+    throw Error("source_checksum");
+   }
+   const header = new Uint8Array(bytes, 0, 3);
+   const hasId3 = header[0] === 73 && header[1] === 68 && header[2] === 51;
+   const hasFrameSync = header[0] === 255 && (header[1] & 224) === 224;
+   if (!hasId3 && !hasFrameSync) throw Error("invalid_mp3");
   }
-  for(const x of data)await copyImmutable(audio,x.key,x.bytes,x.f.sha256);
-  const files=data.map(x=>({voice:x.f.voice,sha256:x.f.sha256,r2_key:x.key,public_url:base+"/"+x.key.split("/").map(encodeURIComponent).join("/")}));
-  const {data:id,error}=await db.rpc("harmomus_commit_sync_draft",{p_slug:slug,p_title:m.title,p_tone:tone,p_manifest_sha256:digest,p_files:files});
+  const files = m.files.map(({ voice, sha256, key }) => ({ voice, sha256, r2_key: key }));
+  const { data: id, error } = await db.rpc("harmomus_commit_private_sync_draft", {
+   p_slug: slug, p_title: m.title, p_tone: tone, p_manifest_sha256: digest, p_files: files,
+  });
   if(error||typeof id!=="string")throw Error("draft_commit_failed");
   kitId=id;
  }
@@ -81,7 +61,7 @@ export async function processSyncReceipt(inbox:Inbox,audio:AudioBucket,slug:stri
  await inbox.put(prefix+"processing.json",JSON.stringify(result),{httpMetadata:{contentType:"application/json"}});
  return result;
 }
-export async function processSyncInbox(inbox:Inbox,audio:AudioBucket){
+export async function processSyncInbox(inbox: Inbox){
  // Bounded work; disabled until staging and worker capacity are validated.
  if(process.env.HARMOMUS_SYNC_PROCESSING_ENABLED!=="true")return {status:"disabled"};
  let cursor: string | undefined;
@@ -94,7 +74,7 @@ export async function processSyncInbox(inbox:Inbox,audio:AudioBucket){
    const slug = match[1];
    if (await inbox.head("incoming/"+slug+"/processing.json")) continue;
    try {
-    return await processSyncReceipt(inbox, audio, slug);
+    return await processSyncReceipt(inbox, slug);
    } catch (error) {
     blocked = true;
     console.error("Harmomus receipt failed", slug, error instanceof Error ? error.message : "unknown");

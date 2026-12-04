@@ -60,9 +60,9 @@ export default {
 
   async scheduled(_event: unknown, _env: unknown, ctx: { waitUntil: (promise: Promise<unknown>) => void }) {
     ctx.waitUntil(processCommunicationEngineFromCron());
-    const { HARMOMUS_SYNC_INBOX: inbox, HARMOMUS_AUDIO_BUCKET: audio } = _env as SyncBindings;
-    if (inbox && audio) {
-      ctx.waitUntil(processSyncInbox(inbox, audio).catch(error =>
+    const { HARMOMUS_SYNC_INBOX: inbox } = _env as SyncBindings;
+    if (inbox) {
+      ctx.waitUntil(processSyncInbox(inbox).catch(error =>
         console.error("Harmomus sync cron failed", error instanceof Error ? error.message : "unknown")));
     }
   },
