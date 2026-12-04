@@ -4,7 +4,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { processSyncReceipt } from "@/lib/admin/process-sync-inbox";
+import { processSyncReceipt, type SyncBindings } from "@/lib/admin/process-sync-inbox";
 
 const voices=["soprano","contralto","tenor","todos"] as const;
 type Voice=typeof voices[number];
@@ -68,7 +68,10 @@ async function importDraft(form: FormData) {
  const slug = String(form.get("slug") ?? "");
  let kitId: string | undefined;
  try {
-  const result = await processSyncReceipt(await bucket(), slug);
+  const { env } = getCloudflareContext();
+  const audioBucket = (env as SyncBindings).HARMOMUS_AUDIO_BUCKET;
+  if (!audioBucket) throw Error("missing_audio_bucket");
+  const result = await processSyncReceipt(await bucket(), audioBucket, slug);
   kitId = result.kitId;
  } catch (error) {
   const reason = error instanceof Error ? error.message : "";
@@ -85,7 +88,7 @@ const button="inline-flex min-h-11 items-center justify-center rounded-xl border
 export async function KitFolderSync({kits}:{kits:CatalogItem[]}){
  let b:Bucket;let inv:Inventory|null;
  try{b=await bucket();inv=await inventory(b);}catch{return <section id="pasta" className="rounded-3xl border border-amber-400/20 bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p role="alert" className="mt-2 text-sm text-amber-200">Conexão privada indisponível. O acervo permanece intacto.</p></section>;}
- if(!inv)return <section id="pasta" className="rounded-3xl border border-border bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p className="mt-2 text-sm text-muted">Aguardando primeiro inventário do sincronizador atualizado. Nenhum áudio será enviado sem sua autorização.</p><Link href={route} className={button+" mt-3"}>Atualizar</Link></section>;
+ if(!inv)return <section id="pasta" className="rounded-3xl border border-border bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p className="mt-2 text-sm text-muted">Aguardando primeiro inventário do sincronizador atualizado. Nenhum áudio será enviado sem sua autorização.</p><a href={route} className={button+" mt-3"}>Atualizar</a></section>;
  const current=inv;
  const freshNow=fresh(current);
  const pending=current.folders.filter(f=>!kits.some(k=>same(f,k)));
@@ -103,6 +106,6 @@ export async function KitFolderSync({kits}:{kits:CatalogItem[]}){
   <Link className={button+" mt-3 w-full sm:w-auto"} href={`/admin/kits/${kit.id}/editar?production=1`}>{kit.published ? "Gerenciar kit" : "Revisar dados e ouvir prévia"}</Link>
  </article>)}</div>}
  {!pending.length&&<p className="mt-3 text-sm text-muted">Nenhuma pasta nova em relação ao acervo atual.</p>}
- <div className="mt-4 flex flex-wrap gap-2"><Link className={button} href={route+"#pasta"}>Atualizar leitura</Link><Link className={button} href="/admin/kits/novo">Importação manual</Link></div>
+ <div className="mt-4 flex flex-wrap gap-2"><a className={button} href={route+"#pasta"}>Atualizar leitura</a><Link className={button} href="/admin/kits/novo">Importação manual</Link></div>
  </section>;
 }

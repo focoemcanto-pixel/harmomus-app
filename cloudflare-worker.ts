@@ -8,7 +8,7 @@ import { getMarketingEngineSettings, updateMarketingEngineSettings } from "./src
 import { processBehaviorMarketingAutomations } from "./src/lib/communication/automation-engine-v2";
 import { ensureFocoOsManualProvider } from "./src/lib/communication/foco-os-provider";
 import { processCommunicationQueue } from "./src/lib/communication/marketing-queue";
-import { processSyncInbox } from "./src/lib/admin/process-sync-inbox";
+import { processSyncInbox, type SyncBindings } from "./src/lib/admin/process-sync-inbox";
 
 async function processCommunicationEngineFromCron() {
   console.log("Communication engine cron started.");
@@ -60,7 +60,10 @@ export default {
 
   async scheduled(_event: unknown, _env: unknown, ctx: { waitUntil: (promise: Promise<unknown>) => void }) {
     ctx.waitUntil(processCommunicationEngineFromCron());
-    const inbox=(_env as { HARMOMUS_SYNC_INBOX?: Parameters<typeof processSyncInbox>[0] })?.HARMOMUS_SYNC_INBOX;
-    if(inbox)ctx.waitUntil(processSyncInbox(inbox).catch(error=>console.error("Harmomus sync cron failed",error instanceof Error?error.message:"unknown")));
+    const { HARMOMUS_SYNC_INBOX: inbox, HARMOMUS_AUDIO_BUCKET: audio } = _env as SyncBindings;
+    if (inbox && audio) {
+      ctx.waitUntil(processSyncInbox(inbox, audio).catch(error =>
+        console.error("Harmomus sync cron failed", error instanceof Error ? error.message : "unknown")));
+    }
   },
 };
