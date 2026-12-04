@@ -4,6 +4,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { HarmomusPairDevice } from "@/components/admin/harmomus-pair-device";
 import { processSyncReceipt, type SyncBindings } from "@/lib/admin/process-sync-inbox";
 
 const voices=["soprano","contralto","tenor","todos"] as const;
@@ -29,6 +30,35 @@ async function inventory(b:Bucket):Promise<Inventory|null>{
  return o?await o.json() as Inventory:null;
 }
 function notice(message:string):never{redirect(route+"?notice="+encodeURIComponent(message)+"#pasta");}
+const pairingKey = "device/pairing.json";
+
+async function createPairing(): Promise<{code?: string; error?: string}> {
+ "use server";
+ const user = await getCurrentUserAccessContext();
+ if (user.isGuest) redirect("/login");
+ if (!user.isAdmin) redirect("/biblioteca");
+
+ try {
+  const b = await bucket();
+  const existing = await b.get(pairingKey);
+  const previous = existing ? await existing.json() as {activeHash?: string; activatedAt?: string} : null;
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(32)), value => value.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code));
+  const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+  const saved = await b.put(pairingKey, JSON.stringify({
+   activeHash: previous?.activeHash,
+   activatedAt: previous?.activatedAt,
+   pending: {hash, expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString()},
+  }), {
+   onlyIf: existing ? {etagMatches: existing.etag} : {etagDoesNotMatch: "*"},
+   httpMetadata: {contentType: "application/json"},
+  });
+  return saved ? {code} : {error:"O pareamento mudou. Gere um novo código."};
+ } catch {
+  return {error:"Não foi possível gerar o código. Tente novamente."};
+ }
+}
+
 async function approve(form:FormData){
  "use server";
  const user=await getCurrentUserAccessContext();
@@ -88,7 +118,7 @@ const button="inline-flex min-h-11 items-center justify-center rounded-xl border
 export async function KitFolderSync({kits}:{kits:CatalogItem[]}){
  let b:Bucket;let inv:Inventory|null;
  try{b=await bucket();inv=await inventory(b);}catch{return <section id="pasta" className="rounded-3xl border border-amber-400/20 bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p role="alert" className="mt-2 text-sm text-amber-200">Conexão privada indisponível. O acervo permanece intacto.</p></section>;}
- if(!inv)return <section id="pasta" className="rounded-3xl border border-border bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p className="mt-2 text-sm text-muted">Aguardando primeiro inventário do sincronizador atualizado. Nenhum áudio será enviado sem sua autorização.</p><a href={route} className={button+" mt-3"}>Atualizar</a></section>;
+ if(!inv)return <section id="pasta" className="rounded-3xl border border-border bg-surface p-5"><h2 className="text-xl font-semibold">Pasta de gravações</h2><p className="mt-2 text-sm text-muted">Aguardando primeiro inventário do sincronizador atualizado. Nenhum áudio será enviado sem sua autorização.</p><a href={route} className={button+" mt-3"}>Atualizar</a><HarmomusPairDevice action={createPairing}/></section>;
  const current=inv;
  const freshNow=fresh(current);
  const pending=current.folders.filter(f=>!kits.some(k=>same(f,k)));
@@ -107,5 +137,6 @@ export async function KitFolderSync({kits}:{kits:CatalogItem[]}){
  </article>)}</div>}
  {!pending.length&&<p className="mt-3 text-sm text-muted">Nenhuma pasta nova em relação ao acervo atual.</p>}
  <div className="mt-4 flex flex-wrap gap-2"><a className={button} href={route+"#pasta"}>Atualizar leitura</a><Link className={button} href="/admin/kits/novo">Importação manual</Link></div>
+ <HarmomusPairDevice action={createPairing}/>
  </section>;
 }
