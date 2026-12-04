@@ -5,6 +5,7 @@ import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
 import type { PublicKit } from "@/lib/data/public-kits";
 import { normalizeTone, sortTonesByChromaticOrder } from "@/lib/music/tones";
 import { createSignedAudioUrl } from "@/lib/r2/create-signed-audio-url";
+import { isPrivateProductionAudio } from "@/lib/r2/private-production-audio";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
@@ -172,7 +173,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       }
     }
 
-    const signedUrl = await createSignedAudioUrl(audioFile.r2_key, SIGNED_AUDIO_TTL_SECONDS);
+    const signedUrl = isPrivateProductionAudio(audioFile.r2_key)
+      ? `/api/audio/${encodeURIComponent(id)}?proxy=1`
+      : await createSignedAudioUrl(audioFile.r2_key, SIGNED_AUDIO_TTL_SECONDS);
     const response = NextResponse.json({ url: signedUrl, expiresIn: SIGNED_AUDIO_TTL_SECONDS, ttfb: nowMs() - startedAt });
     response.headers.set("Cache-Control", "private, max-age=3540, stale-while-revalidate=60");
     return response;

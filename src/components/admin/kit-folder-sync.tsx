@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { HarmomusPairDevice } from "@/components/admin/harmomus-pair-device";
-import { processSyncReceipt, type SyncBindings } from "@/lib/admin/process-sync-inbox";
+import { processSyncReceipt } from "@/lib/admin/process-sync-inbox";
 
 const voices=["soprano","contralto","tenor","todos"] as const;
 type Voice=typeof voices[number];
@@ -98,10 +98,7 @@ async function importDraft(form: FormData) {
  const slug = String(form.get("slug") ?? "");
  let kitId: string | undefined;
  try {
-  const { env } = getCloudflareContext();
-  const audioBucket = (env as SyncBindings).HARMOMUS_AUDIO_BUCKET;
-  if (!audioBucket) throw Error("missing_audio_bucket");
-  const result = await processSyncReceipt(await bucket(), audioBucket, slug);
+  const result = await processSyncReceipt(await bucket(), slug);
   kitId = result.kitId;
  } catch (error) {
   const reason = error instanceof Error ? error.message : "";

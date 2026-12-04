@@ -5,6 +5,7 @@ import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
 import type { PublicKit } from "@/lib/data/public-kits";
 import { normalizeTone, sortTonesByChromaticOrder } from "@/lib/music/tones";
 import { createSignedAudioUrl } from "@/lib/r2/create-signed-audio-url";
+import { isPrivateProductionAudio } from "@/lib/r2/private-production-audio";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
@@ -173,6 +174,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       if (openingTone && requestedTone !== openingTone) {
         return new NextResponse("Troca de tom indisponível para seu plano.", { status: 403 });
       }
+    }
+
+    if (isPrivateProductionAudio(audioFile.r2_key)) {
+      return NextResponse.redirect(fallbackAudioUrl(request, id), {
+        status: 307,
+        headers: { "Cache-Control": "private, no-store" },
+      });
     }
 
     const signedUrl = await createSignedAudioUrl(audioFile.r2_key, SIGNED_AUDIO_TTL_SECONDS);
