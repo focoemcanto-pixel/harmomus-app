@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "harmomus-app",
   "main": "cloudflare-worker.ts",
+  "minify": true,
   "compatibility_date": "2026-05-21",
   "compatibility_flags": [
     "nodejs_compat"
