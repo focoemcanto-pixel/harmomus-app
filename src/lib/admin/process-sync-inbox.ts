@@ -1,8 +1,5 @@
-import { HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { r2Client, r2BucketName } from "@/lib/r2/client";
-import { CHROMATIC_TONES_SHARP, normalizeTone, getSignedSemitoneDistance } from "@/lib/music/tones";
-import { resolveGeneratedTone } from "@/lib/audio/resolve-generated-tone";
+import { normalizeTone } from "@/lib/music/tones";
 
 type StoredObject={arrayBuffer():Promise<ArrayBuffer>;text():Promise<string>};
 type Inbox={get(key:string):Promise<StoredObject|null>;head(key:string):Promise<unknown|null>;list(options:{prefix:string;limit:number;cursor?:string}):Promise<{objects:{key:string}[];truncated:boolean;cursor?:string}>;put(key:string,value:string,options?:{httpMetadata:{contentType:string}}):Promise<unknown>};
@@ -20,35 +17,32 @@ function parse(raw:string,slug:string):Receipt{
  for(const f of m.files){if(!VOICES.includes(f.voice)||seen.has(f.voice)||f.key!=="incoming/"+slug+"/"+f.voice+".mp3"||!Number.isSafeInteger(f.bytes)||f.bytes<128||f.bytes>MAX_BYTES||!hashOK(f.sha256))throw Error("invalid_audio_entry");seen.add(f.voice);}
  return m as Receipt;
 }
-async function copyImmutable(key:string,bytes:ArrayBuffer,digest:string){
- try{
-  await r2Client.send(new PutObjectCommand({Bucket:r2BucketName,Key:key,Body:new Uint8Array(bytes),ContentType:"audio/mpeg",CacheControl:"public, max-age=31536000, immutable",IfNoneMatch:"*",Metadata:{sha256:digest}}));
- }catch(e){
-  // Only accept an existing immutable object if its stored hash and size agree.
-  const status=(e as {$metadata?:{httpStatusCode?:number}}).$metadata?.httpStatusCode;
-  if(status!==412&&status!==409)throw e;
-  const head=await r2Client.send(new HeadObjectCommand({Bucket:r2BucketName,Key:key}));
-  if(head.Metadata?.sha256!==digest||head.ContentLength!==bytes.byteLength)throw Error("audio_destination_conflict");
+type AudioObject = { size: number; customMetadata?: Record<string, string> };
+type AudioBucket = {
+ head(key: string): Promise<AudioObject | null>;
+ put(key: string, value: ArrayBuffer, options: {
+  onlyIf: { etagDoesNotMatch: string };
+  httpMetadata: { contentType: string; cacheControl: string };
+  customMetadata: { sha256: string };
+ }): Promise<AudioObject | null>;
+};
+export type SyncBindings = { HARMOMUS_SYNC_INBOX?: Inbox; HARMOMUS_AUDIO_BUCKET?: AudioBucket };
+
+async function copyImmutable(bucket: AudioBucket, key: string, bytes: ArrayBuffer, digest: string) {
+ const created = await bucket.put(key, bytes, {
+  onlyIf: { etagDoesNotMatch: "*" },
+  httpMetadata: { contentType: "audio/mpeg", cacheControl: "private, no-store" },
+  customMetadata: { sha256: digest },
+ });
+ if (created) return;
+
+ const existing = await bucket.head(key);
+ if (existing?.customMetadata?.sha256 !== digest || existing.size !== bytes.byteLength) {
+  throw Error("audio_destination_conflict");
  }
 }
-async function enqueueGeneration(db:any,kitId:string,slug:string,sourceTone:string){
- const {data:files,error}=await db.from("kit_audio_files").select("id,name,tone,r2_key,source_type").eq("kit_id",kitId);
- if(error)throw Error("generation_sources_unavailable");
- const originals=(files??[]).filter((f:any)=>f.source_type==="original"&&normalizeTone(f.tone)===sourceTone&&VOICES.includes(f.name));
- if(originals.length!==4||new Set(originals.map((f:any)=>f.name)).size!==4)throw Error("generation_sources_incomplete");
- const jobs=[];
- for(const f of originals)for(const target of CHROMATIC_TONES_SHARP){
-  const shift=getSignedSemitoneDistance(sourceTone,target);
-  if(shift===null||shift===0||Math.abs(shift)>2||(files??[]).some((x:any)=>x.name===f.name&&normalizeTone(x.tone)===target))continue;
-  const out=resolveGeneratedTone({kitSlug:slug,voice:f.name,tone:target});if(!out)throw Error("invalid_target");
-  jobs.push({kit_id:kitId,source_audio_file_id:f.id,voice:f.name,source_tone:sourceTone,target_tone:target,semitone_shift:shift,source_r2_key:f.r2_key,target_r2_key:out.key,output_file_type:"mp3",status:"pending"});
- }
- if(jobs.length){const {error:jobError}=await db.from("audio_generation_jobs").upsert(jobs,{onConflict:"kit_id,voice,target_tone,source_audio_file_id",ignoreDuplicates:true});if(jobError)throw Error("generation_enqueue_failed");}
- return jobs.length;
-}
-export async function processSyncReceipt(inbox:Inbox,slug:string){
+export async function processSyncReceipt(inbox:Inbox,audio:AudioBucket,slug:string){
  if(!slugOK(slug))throw Error("invalid_slug");
- if(!r2BucketName)throw Error("missing_audio_bucket");
  const base=(process.env.R2_PUBLIC_BASE_URL||process.env.R2_PUBLIC_URL_BASE||"").trim().replace(/\/$/,"");
  if(!base.startsWith("https://"))throw Error("missing_audio_public_url");
  const prefix="incoming/"+slug+"/";
@@ -77,27 +71,37 @@ export async function processSyncReceipt(inbox:Inbox,slug:string){
    const key="audio/"+slug+"/"+tone+"/"+f.voice+"/"+f.voice+"-"+f.sha256+".mp3";
    data.push({f,bytes,key});
   }
-  for(const x of data)await copyImmutable(x.key,x.bytes,x.f.sha256);
+  for(const x of data)await copyImmutable(audio,x.key,x.bytes,x.f.sha256);
   const files=data.map(x=>({voice:x.f.voice,sha256:x.f.sha256,r2_key:x.key,public_url:base+"/"+x.key.split("/").map(encodeURIComponent).join("/")}));
   const {data:id,error}=await db.rpc("harmomus_commit_sync_draft",{p_slug:slug,p_title:m.title,p_tone:tone,p_manifest_sha256:digest,p_files:files});
   if(error||typeof id!=="string")throw Error("draft_commit_failed");
   kitId=id;
  }
- const queued=await enqueueGeneration(db,kitId!,slug,tone);
- const result={kitId,status:"draft_created",generation_jobs_requested:queued,lyrics:"pending",cover:"pending",tessitura:"pending_validation",updated_at:new Date().toISOString()};
+ const result={kitId,status:"draft_created",updated_at:new Date().toISOString()};
  await inbox.put(prefix+"processing.json",JSON.stringify(result),{httpMetadata:{contentType:"application/json"}});
  return result;
 }
-export async function processSyncInbox(inbox:Inbox){
+export async function processSyncInbox(inbox:Inbox,audio:AudioBucket){
  // Bounded work; disabled until staging and worker capacity are validated.
  if(process.env.HARMOMUS_SYNC_PROCESSING_ENABLED!=="true")return {status:"disabled"};
- const page=await inbox.list({prefix:"incoming/",limit:300});
- for(const o of page.objects){
-  const match=/^incoming\/([^/]+)\/manifest\.json$/.exec(o.key);
-  if(!match||!slugOK(match[1]))continue;
-  if(await inbox.head("incoming/"+match[1]+"/processing.json"))continue;
-  try{return await processSyncReceipt(inbox,match[1]);}
-  catch(e){console.error("Harmomus receipt failed",match[1],e instanceof Error?e.message:"unknown");return {status:"blocked",slug:match[1]};}
+ let cursor: string | undefined;
+ let blocked = false;
+ for (let batch = 0; batch < 3; batch++) {
+  const page = await inbox.list({prefix:"incoming/",limit:300,cursor});
+  for (const object of page.objects) {
+   const match = /^incoming\/([^/]+)\/manifest\.json$/.exec(object.key);
+   if (!match || !slugOK(match[1])) continue;
+   const slug = match[1];
+   if (await inbox.head("incoming/"+slug+"/processing.json")) continue;
+   try {
+    return await processSyncReceipt(inbox, audio, slug);
+   } catch (error) {
+    blocked = true;
+    console.error("Harmomus receipt failed", slug, error instanceof Error ? error.message : "unknown");
+   }
+  }
+  if (!page.truncated || !page.cursor) break;
+  cursor = page.cursor;
  }
- return {status:"idle"};
+ return {status:blocked ? "blocked" : "idle"};
 }

@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "harmomus-app",
   "main": "cloudflare-worker.ts",
+  "minify": true,
   "compatibility_date": "2026-05-21",
   "compatibility_flags": [
     "nodejs_compat"
@@ -15,10 +16,17 @@
     "binding": "ASSETS",
     "directory": ".open-next/assets"
   },
+  "vars": {
+    "HARMOMUS_SYNC_PROCESSING_ENABLED": "true"
+  },
   "r2_buckets": [
     {
       "binding": "HARMOMUS_SYNC_INBOX",
       "bucket_name": "harmomus-sync-inbox"
+    },
+    {
+      "binding": "HARMOMUS_AUDIO_BUCKET",
+      "bucket_name": "harmomus-audios"
     }
   ]
 }

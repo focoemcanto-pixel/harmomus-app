@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { getCurrentUserAccessContext } from "@/lib/auth/current-user";
 import { getAudioStream } from "@/lib/r2/get-audio-stream";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -75,9 +76,9 @@ function isRangeNotSatisfiable(error: unknown) {
   return anyError?.$metadata?.httpStatusCode === 416 || value.includes("range not satisfiable") || value.includes("invalidrange");
 }
 
-async function getPreviewMeta(id: string) {
+async function getPreviewMeta(id: string, bypassCache = false) {
   const cached = previewMetaCache.get(id);
-  if (cached && cached.expiresAt > nowMs()) return cached;
+  if (!bypassCache && cached && cached.expiresAt > nowMs()) return cached;
 
   const supabase = createSupabaseAdminClient() as any;
   const { data: audioFile, error: audioError } = await supabase
@@ -88,7 +89,7 @@ async function getPreviewMeta(id: string) {
 
   if (audioError || !audioFile) {
     const value = { expiresAt: nowMs() + PREVIEW_META_TTL_MS, audioFile: null, kit: null };
-    previewMetaCache.set(id, value);
+    if (!bypassCache) previewMetaCache.set(id, value);
     return value;
   }
 
@@ -103,16 +104,21 @@ async function getPreviewMeta(id: string) {
     audioFile: audioFile as PreviewAudioFile,
     kit: (kit ?? null) as PreviewKit | null,
   };
-  previewMetaCache.set(id, value);
+  if (!bypassCache) previewMetaCache.set(id, value);
   return value;
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const range = parseRangeHeader(request.headers.get("range"));
-  const { audioFile, kit } = await getPreviewMeta(id);
+  const adminPreview = request.nextUrl.searchParams.get("admin") === "1";
+  if (adminPreview && !(await getCurrentUserAccessContext()).isAdmin) {
+    return new Response("Preview indisponível.", { status: 404, headers: { "Cache-Control": "private, no-store" } });
+  }
+  const { audioFile, kit } = await getPreviewMeta(id, adminPreview);
+  const cacheControl = adminPreview ? "private, no-store" : "public, max-age=300, stale-while-revalidate=600";
 
-  if (!audioFile || !kit || !kit.published || kit.preview_audio_file_id !== audioFile.id) {
+  if (!audioFile || !kit || (!adminPreview && (!kit.published || kit.preview_audio_file_id !== audioFile.id))) {
     return new Response("Preview indisponível.", { status: 404 });
   }
 
@@ -127,7 +133,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         status: 416,
         headers: {
           "Accept-Ranges": "bytes",
-          "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+          "Cache-Control": cacheControl,
         },
       });
     }
@@ -141,11 +147,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const status = range ? 206 : 200;
   const headers = new Headers();
   headers.set("Content-Type", resolveAudioContentType(audioFile.file_type, streamResponse.ContentType));
-  headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+  headers.set("Cache-Control", cacheControl);
   headers.set("Accept-Ranges", "bytes");
   headers.set("Content-Disposition", `inline; filename=\"${safeFilename(audioFile.name, audioFile.file_type)}\"`);
   headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("Vary", "Range");
+  headers.set("Vary", adminPreview ? "Range, Cookie" : "Range");
   headers.set("X-Audio-Preview", "1");
   if (streamResponse.ETag) headers.set("ETag", streamResponse.ETag);
   if (streamResponse.LastModified) headers.set("Last-Modified", streamResponse.LastModified.toUTCString());

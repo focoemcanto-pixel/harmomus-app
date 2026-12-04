@@ -356,9 +356,7 @@ export function KitBulkUpload() {
             ref={folderInputRef}
             type="file"
             multiple
-            // @ts-expect-error Chromium supports folder selection through webkitdirectory.
-            webkitdirectory="true"
-            directory="true"
+            webkitdirectory
             className="hidden"
             onChange={onFolderChange}
           />

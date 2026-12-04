@@ -3,6 +3,7 @@
 import { type ChangeEvent, type FormEvent, type PointerEvent, useMemo, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 
+import { KitTranscription } from "@/components/admin/kit-recording-analysis";
 import { ManualTessituraFields } from "@/components/admin/manual-tessitura-fields";
 import type { Category, Kit, Plan } from "@/lib/data/kits";
 
@@ -13,6 +14,8 @@ interface KitFormProps {
   plans: Plan[];
   initialData?: Kit | null;
   action?: (formData: FormData) => Promise<void>;
+  transcriptionTrackId?: string;
+  productionDraft?: boolean;
   submitEndpoint?: string;
   submitMethod?: "POST" | "PUT" | "PATCH";
 }
@@ -95,7 +98,7 @@ function formDataToPayload(formData: FormData) {
   };
 }
 
-export function KitForm({ mode, categories, artistCategories, plans, initialData, action, submitEndpoint, submitMethod = "PUT" }: KitFormProps) {
+export function KitForm({ mode, categories, artistCategories, plans, initialData, action, transcriptionTrackId, productionDraft, submitEndpoint, submitMethod = "PUT" }: KitFormProps) {
   const toneInitialData = initialData as (Kit & {
     original_tone?: string | null;
     default_tone?: string | null;
@@ -104,6 +107,7 @@ export function KitForm({ mode, categories, artistCategories, plans, initialData
     manual_tessitura_ranges?: unknown;
   }) | null | undefined;
 
+  const [lyrics, setLyrics] = useState(initialData?.lyrics ?? "");
   const [name, setName] = useState(initialData?.name ?? "");
   const [slug, setSlug] = useState(initialData?.slug ?? "");
   const [slugTouched, setSlugTouched] = useState(Boolean(initialData?.slug));
@@ -283,7 +287,7 @@ export function KitForm({ mode, categories, artistCategories, plans, initialData
   }
 
   return (
-    <form action={submitEndpoint ? undefined : action} onSubmit={submitEndpoint ? handleApiSubmit : undefined} className="space-y-5 rounded-xl border border-border bg-surface p-6 shadow-premium">
+    <form action={submitEndpoint ? undefined : action} onSubmit={submitEndpoint ? handleApiSubmit : undefined} id="dados" className="space-y-5 rounded-xl border border-border bg-surface p-4 shadow-premium sm:p-6">
       <input type="hidden" name="cover_url" value={coverUrl} />
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -319,8 +323,10 @@ export function KitForm({ mode, categories, artistCategories, plans, initialData
 
         <label className="space-y-2 text-sm md:col-span-2">
           <span className="text-muted">Letra</span>
-          <textarea name="lyrics" defaultValue={initialData?.lyrics ?? ""} rows={8} className="w-full rounded-lg border border-border bg-surface-muted px-3 py-2" />
+          <textarea name="lyrics" value={lyrics} onChange={(event) => setLyrics(event.target.value)} rows={8} className="w-full rounded-lg border border-border bg-surface-muted px-3 py-2" />
         </label>
+
+        {transcriptionTrackId && <KitTranscription trackId={transcriptionTrackId} apply={setLyrics} />}
 
         <div className="space-y-2 text-sm md:col-span-2">
           <span className="text-muted">Capa do kit</span>
@@ -395,14 +401,17 @@ export function KitForm({ mode, categories, artistCategories, plans, initialData
           </div>
         </div>
 
-        <label className="flex items-center gap-2 text-sm text-muted md:col-span-2">
+        {!productionDraft && <label className="flex items-center gap-2 text-sm text-muted md:col-span-2">
           <input name="published" type="checkbox" defaultChecked={initialData?.published ?? false} className="h-4 w-4 rounded border-border bg-surface-muted" />
           Publicado
-        </label>
+        </label>}
       </div>
 
       {submitError ? <p className="rounded-lg border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">{submitError}</p> : null}
-      <SubmitButton mode={mode} isSubmitting={isSubmittingApi} />
+      <div className="flex flex-wrap gap-3">
+        <SubmitButton mode={mode} isSubmitting={isSubmittingApi} />
+        {productionDraft && <button type="submit" name="published" value="on" className="min-h-11 rounded-xl bg-gold-400 px-4 py-2 text-sm font-semibold text-slate-950">Publicar kit</button>}
+      </div>
 
       {isCropModalOpen && sourceImageUrl ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
