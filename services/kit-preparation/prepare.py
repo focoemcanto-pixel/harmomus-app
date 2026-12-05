@@ -94,9 +94,9 @@ def vocal_range(audio, voice):
 
     f0, voiced, probability = librosa.pyin(
         audio, sr=SAMPLE_RATE, fmin=librosa.midi_to_hz(36), fmax=librosa.midi_to_hz(92),
-        frame_length=1024, hop_length=HOP_SIZE,
+        frame_length=2048, hop_length=HOP_SIZE, resolution=0.25,
     )
-    valid = voiced & np.isfinite(f0) & (probability >= 0.75)
+    valid = voiced & np.isfinite(f0) & (probability >= 0.70)
     if valid.sum() < 12:
         return None
     midi = np.full(len(f0), -1, dtype=int)
@@ -147,8 +147,9 @@ def transcript(audio):
         allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.txt", "preprocessor_config.json"],
     )
     model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=3)
-    segments, _ = model.transcribe(audio, language="pt", beam_size=3, vad_filter=True,
-                                   condition_on_previous_text=False)
+    # A VAD tuned for spoken voice can discard sustained sung syllables.
+    segments, _ = model.transcribe(audio, language="pt", beam_size=5, vad_filter=False,
+                                   condition_on_previous_text=False, no_speech_threshold=0.85)
     return [(segment.start, segment.end, segment.text.strip()) for segment in segments
             if segment.text.strip() and segment.avg_logprob >= -1.2 and segment.no_speech_prob < 0.6]
 
@@ -163,7 +164,11 @@ def repeated_section(lines):
                 continue
             size = 1
             while size < 6 and second + size < len(lines) and first + size < second:
-                if SequenceMatcher(None, phrases[first + size], phrases[second + size]).ratio() < 0.78:
+                left = phrases[first + size]
+                right = phrases[second + size]
+                short, long = sorted((left, right), key=len)
+                shares_phrase = len(short.split()) >= 4 and long.startswith(short + " ")
+                if not shares_phrase and SequenceMatcher(None, left, right).ratio() < 0.78:
                     break
                 size += 1
             if size >= 2:
@@ -204,6 +209,10 @@ def verified_artist(title, artist, lines):
     return None
 
 
+def release_title(title):
+    return normalize(re.sub(r"\s*\((?:ao vivo|acústico|live)\)\s*$", "", title or "", flags=re.IGNORECASE))
+
+
 def official_cover(title, artist):
     if not artist:
         return None
@@ -211,7 +220,7 @@ def official_cover(title, artist):
         "term": title + " " + artist, "country": "BR", "entity": "song", "limit": 20,
     })
     for item in (data or {}).get("results", []):
-        if normalize(item.get("trackName")) == normalize(title) and normalize(item.get("artistName")) == normalize(artist):
+        if release_title(item.get("trackName")) == release_title(title) and normalize(item.get("artistName")) == normalize(artist):
             url = item.get("artworkUrl100", "")
             if re.match(r"^https://is\d+-ssl\.mzstatic\.com/", url):
                 return url.replace("100x100", "600x600")
@@ -261,6 +270,11 @@ def prepare(manifest, tracks, job, directory, publish_cover):
         raise ValueError("empty preview")
     start = min(max(0, round((section or lines or [(0,)])[0][0])), max(0, duration - 15))
     key = estimate_key(samples["todos"])
+    key_relation = None
+    if key and job["original_tone"] in NOTES:
+        distance = (NOTES.index(job["original_tone"]) - NOTES.index(key["tone"])) % 12
+        key_relation = ("same_tonic" if distance == 0 else
+                        "relative_major" if key["mode"] == "minor" and distance == 3 else "different")
     return {
         "ranges": ranges, "artist": artist, "lyrics": lyrics, "cover": cover, "cover_source": cover_source,
         "preview_start": start, "preview_duration": min(15, duration - start),
@@ -268,7 +282,7 @@ def prepare(manifest, tracks, job, directory, publish_cover):
         "lyric_source": "repeated_section" if section else ("transcription" if lyrics else None),
         "checks": {
             "artist_resolved": bool(artist), "voices_measured": len(ranges),
-            "tone_agrees": bool(key and key["tone"] == job["original_tone"]),
+            "tone_agrees": key_relation in ("same_tonic", "relative_major"), "tone_relation": key_relation,
         },
     }
 
