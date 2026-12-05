@@ -1,0 +1,4 @@
+faster-whisper==1.2.1
+librosa==0.11.0
+Pillow==12.2.0
+requests==2.32.5
