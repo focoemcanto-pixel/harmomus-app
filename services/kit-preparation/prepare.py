@@ -149,9 +149,42 @@ def transcript(audio):
     model = WhisperModel(model_path, device="cpu", compute_type="int8", cpu_threads=3)
     # A VAD tuned for spoken voice can discard sustained sung syllables.
     segments, _ = model.transcribe(audio, language="pt", beam_size=5, vad_filter=False,
-                                   condition_on_previous_text=False, no_speech_threshold=0.85)
-    return [(segment.start, segment.end, segment.text.strip()) for segment in segments
-            if segment.text.strip() and segment.avg_logprob >= -1.2 and segment.no_speech_prob < 0.6]
+                                   condition_on_previous_text=False, no_speech_threshold=0.85,
+                                   log_prob_threshold=-1.5, word_timestamps=True)
+    accepted = [segment for segment in segments
+                if segment.text.strip() and segment.avg_logprob >= -1.2 and segment.no_speech_prob < 0.6]
+    lines = [(segment.start, segment.end, segment.text.strip()) for segment in accepted]
+    words = [(word.start, word.end, word.word.strip()) for segment in accepted for word in segment.words or []
+             if normalize(word.word)]
+    return lines, words
+
+
+def repeated_word_section(words):
+    # Match across ASR segment boundaries because the same refrain can be split differently.
+    tokens = [normalize(word[2]) for word in words]
+    phrases = {}
+    best = None
+    for second in range(len(tokens) - 4):
+        seed = tuple(tokens[second:second + 5])
+        if len(set(seed)) < 3:
+            continue
+        for first in phrases.setdefault(seed, []):
+            if words[second][0] - words[first][0] < 8:
+                continue
+            size = 5
+            while size < min(24, second - first, len(tokens) - second):
+                if tokens[first + size] != tokens[second + size]:
+                    break
+                size += 1
+            if best is None or size > best[0]:
+                best = (size, first)
+        phrases[seed].append(second)
+    if best is None:
+        return []
+    size, first = best
+    selected = words[first:first + size]
+    phrase = " ".join(word[2] for word in selected)
+    return [(selected[0][0], selected[-1][1], phrase)]
 
 
 def repeated_section(lines):
@@ -253,10 +286,15 @@ def generated_cover(title, destination):
 def prepare(manifest, tracks, job, directory, publish_cover):
     samples = {voice: load_audio(path) for voice, path in tracks.items()}
     ranges = [result for voice in VOICES if (result := vocal_range(samples[voice], voice))]
-    lines = transcript(samples["soprano"])
+    lines, words = transcript(samples["soprano"])
+    section = repeated_section(lines) or repeated_word_section(words)
+    if not section:
+        alternate_lines, alternate_words = transcript(samples["contralto"])
+        section = repeated_section(alternate_lines) or repeated_word_section(alternate_words)
+        lines = lines or alternate_lines
     if not lines:
-        lines = transcript(samples["todos"])
-    section = repeated_section(lines)
+        lines, words = transcript(samples["todos"])
+        section = repeated_section(lines) or repeated_word_section(words)
     lyrics = "\n".join(line[2] for line in section or lines)
     artist = verified_artist(job["name"], job["artist"], lines)
     cover = official_cover(job["name"], artist)
@@ -268,7 +306,7 @@ def prepare(manifest, tracks, job, directory, publish_cover):
     duration = len(samples["todos"]) // SAMPLE_RATE
     if duration < 1:
         raise ValueError("empty preview")
-    start = min(max(0, round((section or lines or [(0,)])[0][0])), max(0, duration - 15))
+    start = min(max(0, round((section or words or lines or [(0,)])[0][0])), max(0, duration - 15))
     key = estimate_key(samples["todos"])
     key_relation = None
     if key and job["original_tone"] in NOTES:
