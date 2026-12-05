@@ -87,19 +87,21 @@ begin
       and v_confidence between 0 and 1 then
       update public.kit_audio_files
       set detected_min_midi_note = v_min, detected_max_midi_note = v_max,
-        tessitura_confidence = v_confidence, tessitura_source = 'auto'
+        tessitura_confidence = v_confidence,
+        tessitura_source = case when min_midi_note is not null or max_midi_note is not null
+          then tessitura_source else 'auto' end
       where kit_id = v_job.kit_id and name = v_range->>'voice'
         and r2_key = 'incoming/' || v_job.slug || '/' || (v_range->>'voice') || '.mp3'
-        and detected_min_midi_note is null and detected_max_midi_note is null
-        and coalesce(tessitura_source, '') <> 'manual';
+        and detected_min_midi_note is null and detected_max_midi_note is null;
     end if;
   end loop;
 
   v_artist := nullif(left(trim(p_result->>'artist'), 180), '');
   update public.kits set
-    artist = coalesce(nullif(trim(artist), ''), v_artist),
-    lyrics = coalesce(nullif(trim(lyrics), ''), nullif(left(trim(p_result->>'lyrics'), 12000), '')),
-    cover_url = coalesce(nullif(trim(cover_url), ''), p_result->>'cover'),
+    artist = case when nullif(trim(artist), '') is null then v_artist else artist end,
+    lyrics = case when nullif(trim(lyrics), '') is null
+      then nullif(left(trim(p_result->>'lyrics'), 12000), '') else lyrics end,
+    cover_url = case when nullif(trim(cover_url), '') is null then p_result->>'cover' else cover_url end,
     preview_start_seconds = case when p_result ? 'preview_start' and coalesce(preview_start_seconds, 0) = 0
       and coalesce(preview_duration_seconds, 10) = 10
       then greatest(0, least(600, (p_result->>'preview_start')::int)) else preview_start_seconds end,
