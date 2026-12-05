@@ -69,13 +69,23 @@ def normalize(text):
 
 
 def load_audio(path):
+    import av
     import numpy as np
-    output = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ac", "1",
-         "-ar", str(SAMPLE_RATE), "-f", "f32le", "-t", "600", "-"],
-        check=True, capture_output=True, timeout=90,
-    )
-    return np.frombuffer(output.stdout, dtype="<f4").copy()
+
+    frames = []
+    samples = 0
+    with av.open(str(path)) as source:
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=SAMPLE_RATE)
+        for frame in source.decode(audio=0):
+            for converted in resampler.resample(frame):
+                samples += converted.samples
+                if samples > SAMPLE_RATE * 600:
+                    raise ValueError("recording exceeds ten minutes")
+                frames.append(converted.to_ndarray().reshape(-1))
+        frames.extend(converted.to_ndarray().reshape(-1) for converted in resampler.resample(None))
+    if not frames:
+        raise ValueError("empty recording")
+    return np.concatenate(frames)
 
 
 def vocal_range(audio, voice):
@@ -213,14 +223,21 @@ def generated_cover(title, destination):
 
     image = Image.new("RGB", (640, 640), "#191d2a")
     draw = ImageDraw.Draw(image)
+
+    def font(name, size):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            return ImageFont.load_default(size=size)
+
     draw.rounded_rectangle((32, 32, 608, 608), radius=34, outline="#d6ad64", width=3)
     draw.ellipse((265, 106, 375, 216), fill="#d6ad64")
-    draw.text((320, 160), "♫", anchor="mm", font=ImageFont.truetype("DejaVuSans.ttf", 58), fill="#191d2a")
+    draw.text((320, 160), "♫", anchor="mm", font=font("DejaVuSans.ttf", 58), fill="#191d2a")
     title = "\n".join(textwrap.wrap(title, width=21)[:5])
     draw.multiline_text((320, 364), title, anchor="mm", align="center", spacing=12,
-                        font=ImageFont.truetype("DejaVuSans-Bold.ttf", 40), fill="#ffffff")
+                        font=font("DejaVuSans-Bold.ttf", 40), fill="#ffffff")
     draw.text((320, 550), "HARMOMUS  ·  KIT VOCAL", anchor="mm",
-              font=ImageFont.truetype("DejaVuSans.ttf", 20), fill="#d6ad64")
+              font=font("DejaVuSans.ttf", 20), fill="#d6ad64")
     image.save(destination, optimize=True)
 
 
@@ -263,6 +280,7 @@ def main():
         print("No private drafts waiting for preparation.")
         return
     bridge.lease = job["lease"]
+    stage = "dependencies"
     try:
         subprocess.run(
             [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet",
@@ -271,13 +289,16 @@ def main():
         )
         with tempfile.TemporaryDirectory(prefix="harmomus-") as temporary:
             directory = Path(temporary)
+            stage = "source_validation"
             manifest, tracks = bridge.sources(job, directory)
+            stage = "audio_and_metadata"
             result = prepare(manifest, tracks, job, directory, lambda path:
                              bridge.request("PUT", "cover", data=path.read_bytes()).json()["url"])
+            stage = "persist_results"
             bridge.request("POST", "finish", json=result)
             print("Private draft prepared for review.")
     except Exception as error:
-        print(f"Preparation failed ({type(error).__name__}).")
+        print(f"Preparation failed in {stage} ({type(error).__name__}).")
         if isinstance(error, requests.HTTPError):
             print(f"Bridge or dependency HTTP status: {error.response.status_code}.")
         try:
