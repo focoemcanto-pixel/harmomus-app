@@ -1,0 +1,1 @@
+create policy "Platform owners can read kit drafts" on public.kits for select to authenticated using (published is not true and exists (select 1 from public.profiles p where p.id = (select auth.uid()) and lower(trim(p.role)) = 'owner'));
